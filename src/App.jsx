@@ -2,7 +2,12 @@ import { useEffect, useMemo, useState } from 'react';
 import { supabase } from './supabaseClient';
 import PlatformQrCode from './components/PlatformQrCode';
 
-const CATEGORY_TABS = ['All', 'Drink', 'Food'];
+// "id" = valeur stockée dans menu_items.category (ne pas traduire), "label" = texte affiché
+const CATEGORY_TABS = [
+  { id: 'All', label: 'Tout' },
+  { id: 'Drink', label: 'Boissons' },
+  { id: 'Food', label: 'Plats' },
+];
 const NICKNAME_STORAGE_KEY = 'bar_bigshan_nickname_v1';
 
 function formatCurrency(amount) {
@@ -16,6 +21,13 @@ function formatTime(value) {
   return d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
 }
 
+function categoryLabel(category) {
+  const key = String(category || '').toLowerCase();
+  if (key === 'drink') return 'Boisson';
+  if (key === 'food') return 'Plat';
+  return category || '';
+}
+
 function getIsAdminPath() {
   if (typeof window === 'undefined') return false;
   const path = window.location.pathname.replace(/\/+$/, '') || '/';
@@ -27,7 +39,7 @@ function normalizeNickname(name) {
 }
 
 function getCustomerOrderName(order) {
-  return order.customer_name || order.table_number || 'Guest';
+  return order.customer_name || order.table_number || 'Client';
 }
 
 function isOrderCancelled(order) {
@@ -52,13 +64,18 @@ export default function App() {
   const [loadingMenu, setLoadingMenu] = useState(true);
   const [errorMsg, setErrorMsg] = useState('');
 
-  // UI-only state
+  // État purement visuel
   const [category, setCategory] = useState('All');
   const [sheetOpen, setSheetOpen] = useState(false);
   const [qrModalOpen, setQrModalOpen] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
 
-  // Admin inline order editor state: { [orderId]: { items: Array, saving: boolean } }
+  // Suppression de toutes les commandes (admin)
+  const [purgeModalOpen, setPurgeModalOpen] = useState(false);
+  const [purgeCode, setPurgeCode] = useState('');
+  const [purging, setPurging] = useState(false);
+
+  // Éditeur de commande (admin) : { [orderId]: { items: Array, saving: boolean } }
   const [editingOrders, setEditingOrders] = useState({});
 
   const customerOrderUrl = useMemo(() => {
@@ -72,19 +89,20 @@ export default function App() {
     )}`;
   }, [customerOrderUrl]);
 
-  // Keep /admin vs / in sync on browser navigation
+  // Garde / et /admin synchronisés avec la navigation du navigateur
   useEffect(() => {
     const onPopState = () => setIsAdmin(getIsAdminPath());
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
-  // Sync outer body background to current view so edges match cleanly
+  // Fond de la page et langue du document
   useEffect(() => {
     document.body.style.background = isAdmin ? '#edf0ee' : '#0e2621';
+    document.documentElement.lang = 'fr';
   }, [isAdmin]);
 
-  // Save nickname in localStorage so returning clients still see their orders
+  // Sauvegarde le pseudo pour que le client retrouve ses commandes
   useEffect(() => {
     try {
       const trimmed = nickname.trim();
@@ -94,11 +112,11 @@ export default function App() {
         localStorage.removeItem(NICKNAME_STORAGE_KEY);
       }
     } catch {
-      // Ignore storage access errors
+      // Stockage indisponible : on ignore
     }
   }, [nickname]);
 
-  // Load available menu items
+  // Charge le menu
   useEffect(() => {
     async function loadMenu() {
       setLoadingMenu(true);
@@ -110,7 +128,7 @@ export default function App() {
         .order('name', { ascending: true });
 
       if (error) {
-        setErrorMsg(`Menu error: ${error.message}`);
+        setErrorMsg(`Erreur du menu : ${error.message}`);
       } else {
         setMenuItems(data || []);
       }
@@ -119,7 +137,7 @@ export default function App() {
     loadMenu();
   }, []);
 
-  // Load orders + subscribe to Supabase Realtime
+  // Charge les commandes + abonnement Supabase Realtime
   useEffect(() => {
     async function loadOrders() {
       const { data, error } = await supabase
@@ -128,7 +146,7 @@ export default function App() {
         .order('created_at', { ascending: false });
 
       if (error) {
-        setErrorMsg(`Orders error: ${error.message}`);
+        setErrorMsg(`Erreur des commandes : ${error.message}`);
       } else if (data) {
         setOrders(data);
       }
@@ -187,7 +205,7 @@ export default function App() {
     );
   }, [menuItems, category]);
 
-  // Orders belonging to the current customer's nickname
+  // Commandes du client actuel (selon son pseudo)
   const myOrders = useMemo(() => {
     const key = normalizeNickname(nickname);
     if (!key) return [];
@@ -196,7 +214,7 @@ export default function App() {
     );
   }, [orders, nickname]);
 
-  // Active (non-cancelled) orders & total for Admin
+  // Commandes actives (non annulées) et total pour l'admin
   const activeOrders = useMemo(
     () => orders.filter((o) => !isOrderCancelled(o)),
     [orders]
@@ -243,7 +261,7 @@ export default function App() {
     e.preventDefault();
     const cleanName = nickname.trim();
     if (!cleanName) {
-      setErrorMsg('Please enter your nickname before placing an order.');
+      setErrorMsg('Entrez votre pseudo avant de passer commande.');
       return;
     }
     if (cartList.length === 0) return;
@@ -266,7 +284,7 @@ export default function App() {
       .insert([
         {
           customer_name: cleanName,
-          table_number: cleanName, // keeps compatibility with legacy schemas
+          table_number: cleanName, // compatibilité avec l'ancien schéma
           items: payloadItems,
           total: runningTotal,
           status: 'pending',
@@ -282,7 +300,7 @@ export default function App() {
     setSubmitting(false);
 
     if (error) {
-      setErrorMsg(`Could not send order: ${error.message}`);
+      setErrorMsg(`Impossible d'envoyer la commande : ${error.message}`);
       return;
     }
 
@@ -295,11 +313,11 @@ export default function App() {
     setCart({});
     setSheetOpen(false);
     setOrderNotice(
-      `Order sent for ${cleanName} (${formatCurrency(runningTotal)}). You can track updates below.`
+      `Commande envoyée pour ${cleanName} (${formatCurrency(runningTotal)}). Vous pouvez suivre les mises à jour ci-dessous.`
     );
   }
 
-  // Admin: open editor for an order
+  // Admin : ouvre l'éditeur d'une commande
   function startEditingOrder(order) {
     const clonedItems = (order.items || []).map((line, idx) => ({
       id: line.id ?? `${order.id}-${idx}`,
@@ -429,7 +447,7 @@ export default function App() {
       .single();
 
     if (error) {
-      setErrorMsg(`Could not update order: ${error.message}`);
+      setErrorMsg(`Impossible de modifier la commande : ${error.message}`);
       setEditingOrders((prev) => ({
         ...prev,
         [order.id]: { ...draft, saving: false },
@@ -444,7 +462,7 @@ export default function App() {
     cancelEditingOrder(order.id);
   }
 
-  // Admin: cancel/remove order so customer sees it barred/struck-through
+  // Admin : annule la commande (elle apparaît barrée chez le client)
   async function cancelOrderByAdmin(order) {
     setErrorMsg('');
     const { data, error } = await supabase
@@ -458,7 +476,7 @@ export default function App() {
       .single();
 
     if (error) {
-      setErrorMsg(`Could not cancel order: ${error.message}`);
+      setErrorMsg(`Impossible d'annuler la commande : ${error.message}`);
       return;
     }
 
@@ -467,13 +485,76 @@ export default function App() {
     }
   }
 
+  // Admin : télécharge toutes les commandes en CSV (à garder avant de tout supprimer)
+  function downloadOrdersCsv() {
+    const esc = (value) => `"${String(value ?? '').replace(/"/g, '""')}"`;
+    const header = ['Date', 'Pseudo', 'Articles', 'Total (FCFA)', 'Statut'];
+    const rows = orders.map((o) => [
+      o.created_at ? new Date(o.created_at).toLocaleString('fr-FR') : '',
+      getCustomerOrderName(o),
+      (o.items || []).map((l) => `${l.qty}x ${l.name}`).join(' | '),
+      Number(o.total || 0),
+      isOrderCancelled(o) ? 'Annulée' : o.is_modified ? 'Modifiée' : 'Active',
+    ]);
+    const csv =
+      '\uFEFF' +
+      [header, ...rows].map((row) => row.map(esc).join(';')).join('\r\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `commandes-bar-bigshan-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  }
+
+  function closePurgeModal() {
+    if (purging) return;
+    setPurgeModalOpen(false);
+    setPurgeCode('');
+  }
+
+  // Admin : supprime TOUTES les commandes via la fonction SQL protégée par un code
+  async function purgeAllOrders(e) {
+    e.preventDefault();
+    if (!purgeCode.trim()) return;
+
+    setPurging(true);
+    setErrorMsg('');
+
+    const { data, error } = await supabase.rpc('delete_all_orders', {
+      p_code: purgeCode.trim(),
+    });
+
+    setPurging(false);
+
+    if (error) {
+      setErrorMsg(
+        /code incorrect/i.test(error.message)
+          ? 'Code administrateur incorrect. Aucune commande n’a été supprimée.'
+          : `Impossible de supprimer les commandes : ${error.message}`
+      );
+      return;
+    }
+
+    setOrders([]);
+    setEditingOrders({});
+    setPurgeModalOpen(false);
+    setPurgeCode('');
+    setOrderNotice(
+      `${Number(data || 0)} commande(s) supprimée(s) de la base de données.`
+    );
+  }
+
   async function copyCustomerLink() {
     try {
       await navigator.clipboard.writeText(customerOrderUrl);
       setCopiedLink(true);
       setTimeout(() => setCopiedLink(false), 2000);
     } catch {
-      setErrorMsg('Could not copy link automatically. Copy it directly from the box.');
+      setErrorMsg('Impossible de copier le lien automatiquement. Copiez-le directement depuis la case.');
     }
   }
 
@@ -486,10 +567,10 @@ export default function App() {
           <h1>Bar Bigshan</h1>
           <p>
             {isAdmin
-              ? 'Counter control (/admin)'
+              ? 'Comptoir (/admin)'
               : nickname.trim()
-                ? `Ordering as ${nickname.trim()}`
-                : 'Enter your nickname to order'}
+                ? `Commande au nom de ${nickname.trim()}`
+                : 'Entrez votre pseudo pour commander'}
           </p>
         </div>
 
@@ -500,7 +581,14 @@ export default function App() {
               className="bb-qr-btn"
               onClick={() => setQrModalOpen(true)}
             >
-              QR &amp; Link
+              QR &amp; lien
+            </button>
+            <button
+              type="button"
+              className="bb-qr-btn is-danger"
+              onClick={() => setPurgeModalOpen(true)}
+            >
+              Vider
             </button>
           </div>
         )}
@@ -512,7 +600,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => setErrorMsg('')}
-            aria-label="Dismiss error"
+            aria-label="Fermer l’erreur"
           >
             ×
           </button>
@@ -525,7 +613,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => setOrderNotice('')}
-            aria-label="Dismiss message"
+            aria-label="Fermer le message"
           >
             ×
           </button>
@@ -539,30 +627,30 @@ export default function App() {
               Menu
             </h2>
 
-            <div className="bb-tabs" role="tablist" aria-label="Menu categories">
+            <div className="bb-tabs" role="tablist" aria-label="Catégories du menu">
               {CATEGORY_TABS.map((tab) => (
                 <button
-                  key={tab}
+                  key={tab.id}
                   type="button"
                   role="tab"
-                  aria-selected={category === tab}
-                  className={category === tab ? 'is-active' : ''}
-                  onClick={() => setCategory(tab)}
+                  aria-selected={category === tab.id}
+                  className={category === tab.id ? 'is-active' : ''}
+                  onClick={() => setCategory(tab.id)}
                 >
-                  {tab}
+                  {tab.label}
                 </button>
               ))}
             </div>
 
             {loadingMenu ? (
-              <p className="bb-empty">Loading menu...</p>
+              <p className="bb-empty">Chargement du menu...</p>
             ) : menuItems.length === 0 ? (
               <p className="bb-empty">
-                No menu items found. Add items in Supabase <code>menu_items</code>.
+                Aucun article au menu. Ajoutez des articles dans la table Supabase <code>menu_items</code>.
               </p>
             ) : visibleMenu.length === 0 ? (
               <p className="bb-empty">
-                Nothing available in this category right now.
+                Rien de disponible dans cette catégorie pour le moment.
               </p>
             ) : (
               <ul className="bb-items">
@@ -575,7 +663,7 @@ export default function App() {
                     >
                       <div className="bb-item-info">
                         <strong>{item.name}</strong>
-                        <span className="bb-item-cat">{item.category}</span>
+                        <span className="bb-item-cat">{categoryLabel(item.category)}</span>
                         <span className="bb-item-price">
                           {formatCurrency(item.price)}
                         </span>
@@ -585,16 +673,16 @@ export default function App() {
                           type="button"
                           className="bb-add"
                           onClick={() => addItem(item)}
-                          aria-label={`Add ${item.name}`}
+                          aria-label={`Ajouter ${item.name}`}
                         >
-                          Add
+                          Ajouter
                         </button>
                       ) : (
                         <div className="bb-stepper">
                           <button
                             type="button"
                             onClick={() => updateQty(item.id, -1)}
-                            aria-label={`Remove one ${item.name}`}
+                            aria-label={`Retirer un ${item.name}`}
                           >
                             −
                           </button>
@@ -602,7 +690,7 @@ export default function App() {
                           <button
                             type="button"
                             onClick={() => updateQty(item.id, 1)}
-                            aria-label={`Add one more ${item.name}`}
+                            aria-label={`Ajouter un autre ${item.name}`}
                           >
                             +
                           </button>
@@ -614,25 +702,25 @@ export default function App() {
               </ul>
             )}
 
-            {/* Live orders placed by this customer's nickname */}
-            <section className="bb-my-orders" aria-label="Your orders">
+            {/* Commandes du client (selon son pseudo), mises à jour en direct */}
+            <section className="bb-my-orders" aria-label="Vos commandes">
               <div className="bb-my-orders-head">
-                <h2>Your orders</h2>
+                <h2>Vos commandes</h2>
                 {nickname.trim() && (
-                  <span>for {nickname.trim()}</span>
+                  <span>pour {nickname.trim()}</span>
                 )}
               </div>
 
               {!nickname.trim() ? (
                 <>
                   <p className="bb-empty">
-                    Enter your nickname in your receipt to view and track your orders here.
+                    Entrez votre pseudo dans votre ticket pour voir et suivre vos commandes ici.
                   </p>
                   <PlatformQrCode />
                 </>
               ) : myOrders.length === 0 ? (
                 <p className="bb-empty">
-                  No orders yet under <strong>{nickname.trim()}</strong>.
+                  Aucune commande pour le moment au nom de <strong>{nickname.trim()}</strong>.
                 </p>
               ) : (
                 <ul className="bb-client-order-list">
@@ -649,7 +737,7 @@ export default function App() {
                       >
                         <div className="bb-client-order-top">
                           <div>
-                            <strong>Order #{String(order.id).slice(0, 6)}</strong>
+                            <strong>Commande n°{String(order.id).slice(0, 6)}</strong>
                             <span className="bb-client-order-time">
                               {formatTime(order.created_at)}
                             </span>
@@ -657,14 +745,14 @@ export default function App() {
 
                           {cancelled ? (
                             <span className="bb-client-tag is-barred">
-                              Barred / Cancelled
+                              Barrée / Annulée
                             </span>
                           ) : modified ? (
                             <span className="bb-client-tag is-edited">
-                              Modified by counter
+                              Modifiée par le comptoir
                             </span>
                           ) : (
-                            <span className="bb-client-tag">Sent</span>
+                            <span className="bb-client-tag">Envoyée</span>
                           )}
                         </div>
 
@@ -682,7 +770,7 @@ export default function App() {
                         {modified && Array.isArray(order.previous_items) && (
                           <div className="bb-prev-note">
                             <small>
-                              Previous items:{' '}
+                              Articles précédents :{' '}
                               {order.previous_items
                                 .map((p) => `${p.qty}× ${p.name}`)
                                 .join(', ')}{' '}
@@ -714,23 +802,23 @@ export default function App() {
             <button
               type="button"
               className="bb-backdrop"
-              aria-label="Close receipt"
+              aria-label="Fermer le ticket"
               onClick={() => setSheetOpen(false)}
             />
           )}
 
           <aside
             className={`bb-receipt ${sheetOpen ? 'is-open' : ''}`}
-            aria-label="Your order"
+            aria-label="Votre commande"
           >
             <div className="bb-receipt-body">
               <div className="bb-receipt-head">
-                <h2>Your receipt</h2>
+                <h2>Votre ticket</h2>
                 <button
                   type="button"
                   className="bb-close"
                   onClick={() => setSheetOpen(false)}
-                  aria-label="Close receipt"
+                  aria-label="Fermer le ticket"
                 >
                   ×
                 </button>
@@ -738,10 +826,10 @@ export default function App() {
 
               <form onSubmit={submitOrder}>
                 <label className="bb-nickname-field">
-                  <span>Your nickname</span>
+                  <span>Votre pseudo</span>
                   <input
                     type="text"
-                    placeholder="e.g. Kouassi, Moussa, Awa"
+                    placeholder="ex. Kouassi, Moussa, Awa"
                     value={nickname}
                     onChange={(e) => setNickname(e.target.value)}
                     required
@@ -750,7 +838,7 @@ export default function App() {
 
                 {cartList.length === 0 ? (
                   <p className="bb-receipt-empty">
-                    Tap Add on any drink or food and it appears here with its price.
+                    Appuyez sur Ajouter sur une boisson ou un plat : il apparaît ici avec son prix.
                   </p>
                 ) : (
                   <ul className="bb-lines">
@@ -767,7 +855,7 @@ export default function App() {
                             <button
                               type="button"
                               onClick={() => updateQty(item.id, -1)}
-                              aria-label={`Remove one ${item.name}`}
+                              aria-label={`Retirer un ${item.name}`}
                             >
                               −
                             </button>
@@ -775,7 +863,7 @@ export default function App() {
                             <button
                               type="button"
                               onClick={() => updateQty(item.id, 1)}
-                              aria-label={`Add one more ${item.name}`}
+                              aria-label={`Ajouter un autre ${item.name}`}
                             >
                               +
                             </button>
@@ -799,7 +887,7 @@ export default function App() {
                     submitting || cartList.length === 0 || !nickname.trim()
                   }
                 >
-                  {submitting ? 'Sending order...' : 'Place order'}
+                  {submitting ? 'Envoi de la commande...' : 'Passer la commande'}
                 </button>
               </form>
             </div>
@@ -812,36 +900,36 @@ export default function App() {
               onClick={() => setSheetOpen(true)}
             >
               <span className="bb-cartbar-count">{cartCount}</span>
-              <span className="bb-cartbar-label">View my order</span>
+              <span className="bb-cartbar-label">Voir ma commande</span>
               <strong>{formatCurrency(runningTotal)}</strong>
             </button>
           )}
         </main>
       ) : (
         <main className="bb-dashboard">
-          <section className="bb-stats" aria-label="Orders summary">
+          <section className="bb-stats" aria-label="Résumé des commandes">
             <div className="bb-stat bb-stat-main">
-              <span>Active total</span>
+              <span>Total actif</span>
               <strong>{formatCurrency(activeTotal)}</strong>
             </div>
             <div className="bb-stat">
-              <span>Active orders</span>
+              <span>Commandes actives</span>
               <strong>{activeOrders.length}</strong>
             </div>
             <div className="bb-stat">
-              <span>Cancelled / barred</span>
+              <span>Annulées / barrées</span>
               <strong>{cancelledCount}</strong>
             </div>
           </section>
 
           <div className="bb-filterbar">
-            <h2>Incoming orders</h2>
-            <span className="bb-live-pill">Live sync</span>
+            <h2>Commandes reçues</h2>
+            <span className="bb-live-pill">Synchro en direct</span>
           </div>
 
           {orders.length === 0 ? (
             <p className="bb-empty">
-              No orders yet. Share the customer link or QR code to receive orders.
+              Aucune commande pour le moment. Partagez le lien client ou le QR code pour recevoir des commandes.
             </p>
           ) : (
             <ul className="bb-orders">
@@ -872,10 +960,10 @@ export default function App() {
 
                       <div className="bb-order-tags">
                         {order.is_modified && !cancelled && (
-                          <span className="bb-tag-modified">Modified</span>
+                          <span className="bb-tag-modified">Modifiée</span>
                         )}
                         {cancelled && (
-                          <span className="bb-tag-cancelled">Cancelled</span>
+                          <span className="bb-tag-cancelled">Annulée</span>
                         )}
                       </div>
                     </div>
@@ -905,14 +993,14 @@ export default function App() {
                               className="bb-btn-edit"
                               onClick={() => startEditingOrder(order)}
                             >
-                              Modify order
+                              Modifier la commande
                             </button>
                             <button
                               type="button"
                               className="bb-btn-cancel"
                               onClick={() => cancelOrderByAdmin(order)}
                             >
-                              Cancel order
+                              Annuler la commande
                             </button>
                           </div>
                         )}
@@ -924,7 +1012,7 @@ export default function App() {
                             <li key={`${line.id}-${idx}`}>
                               <div className="bb-editor-item-meta">
                                 <strong>{line.name}</strong>
-                                <small>{formatCurrency(line.price)} each</small>
+                                <small>{formatCurrency(line.price)} l’unité</small>
                               </div>
                               <div className="bb-editor-qty">
                                 <button
@@ -932,7 +1020,7 @@ export default function App() {
                                   onClick={() =>
                                     adjustDraftItemQty(order.id, idx, -1)
                                   }
-                                  aria-label={`Decrease ${line.name}`}
+                                  aria-label={`Diminuer ${line.name}`}
                                 >
                                   −
                                 </button>
@@ -942,7 +1030,7 @@ export default function App() {
                                   onClick={() =>
                                     adjustDraftItemQty(order.id, idx, 1)
                                   }
-                                  aria-label={`Increase ${line.name}`}
+                                  aria-label={`Augmenter ${line.name}`}
                                 >
                                   +
                                 </button>
@@ -953,7 +1041,7 @@ export default function App() {
 
                         {menuItems.length > 0 && (
                           <label className="bb-add-select">
-                            <span>Add menu item</span>
+                            <span>Ajouter un article du menu</span>
                             <select
                               defaultValue=""
                               onChange={(e) => {
@@ -967,7 +1055,7 @@ export default function App() {
                               }}
                             >
                               <option value="" disabled>
-                                Choose item to add...
+                                Choisir un article à ajouter...
                               </option>
                               {menuItems.map((m) => (
                                 <option key={m.id} value={m.id}>
@@ -979,7 +1067,7 @@ export default function App() {
                         )}
 
                         <div className="bb-order-total">
-                          <span>Updated total</span>
+                          <span>Nouveau total</span>
                           <strong>{formatCurrency(draftTotal)}</strong>
                         </div>
 
@@ -990,7 +1078,7 @@ export default function App() {
                             disabled={draft.saving}
                             onClick={() => saveModifiedOrder(order)}
                           >
-                            {draft.saving ? 'Saving...' : 'Save changes'}
+                            {draft.saving ? 'Enregistrement...' : 'Enregistrer'}
                           </button>
                           <button
                             type="button"
@@ -998,7 +1086,7 @@ export default function App() {
                             disabled={draft.saving}
                             onClick={() => cancelEditingOrder(order.id)}
                           >
-                            Keep original
+                            Garder l’original
                           </button>
                         </div>
                       </div>
@@ -1014,30 +1102,33 @@ export default function App() {
               className="bb-modal-backdrop"
               role="dialog"
               aria-modal="true"
-              aria-label="Customer QR code and link"
+              aria-label="QR code et lien client"
+              onClick={(e) => {
+                if (e.target === e.currentTarget) setQrModalOpen(false);
+              }}
             >
               <div className="bb-modal">
                 <div className="bb-modal-head">
-                  <h2>Customer ordering QR</h2>
+                  <h2>QR code de commande</h2>
                   <button
                     type="button"
                     className="bb-close"
                     onClick={() => setQrModalOpen(false)}
-                    aria-label="Close modal"
+                    aria-label="Fermer"
                   >
                     ×
                   </button>
                 </div>
 
                 <p className="bb-modal-copy">
-                  Customers who scan this QR code or open the link go straight to the
-                  menu and enter their nickname.
+                  Les clients qui scannent ce QR code ou ouvrent le lien arrivent directement
+                  sur le menu et saisissent leur pseudo.
                 </p>
 
                 <div className="bb-qr-box">
                   <img
                     src={qrImageUrl}
-                    alt={`QR code for ${customerOrderUrl}`}
+                    alt={`QR code pour ${customerOrderUrl}`}
                     width={220}
                     height={220}
                   />
@@ -1050,10 +1141,82 @@ export default function App() {
                     className="bb-btn-save"
                     onClick={copyCustomerLink}
                   >
-                    {copiedLink ? 'Copied!' : 'Copy link'}
+                    {copiedLink ? 'Copié !' : 'Copier le lien'}
                   </button>
                 </div>
               </div>
+            </div>
+          )}
+
+          {purgeModalOpen && (
+            <div
+              className="bb-modal-backdrop"
+              role="dialog"
+              aria-modal="true"
+              aria-label="Supprimer toutes les commandes"
+              onClick={(e) => {
+                if (e.target === e.currentTarget) closePurgeModal();
+              }}
+            >
+              <form className="bb-modal" onSubmit={purgeAllOrders}>
+                <div className="bb-modal-head">
+                  <h2>Supprimer toutes les commandes</h2>
+                  <button
+                    type="button"
+                    className="bb-close"
+                    onClick={closePurgeModal}
+                    aria-label="Fermer"
+                  >
+                    ×
+                  </button>
+                </div>
+
+                <p className="bb-modal-copy">
+                  Cette action supprime <strong>définitivement</strong> les{' '}
+                  {orders.length} commande(s) de la base de données (actives et
+                  annulées). Les totaux repartent à zéro. Impossible de revenir
+                  en arrière.
+                </p>
+
+                <button
+                  type="button"
+                  className="bb-btn-ghost bb-btn-full"
+                  onClick={downloadOrdersCsv}
+                  disabled={orders.length === 0}
+                >
+                  Télécharger les commandes (CSV) avant
+                </button>
+
+                <label className="bb-add-select">
+                  <span>Code administrateur</span>
+                  <input
+                    className="bb-code-input"
+                    type="password"
+                    value={purgeCode}
+                    onChange={(e) => setPurgeCode(e.target.value)}
+                    autoComplete="off"
+                    placeholder="Code défini dans Supabase"
+                  />
+                </label>
+
+                <div className="bb-admin-row">
+                  <button
+                    type="button"
+                    className="bb-btn-ghost"
+                    onClick={closePurgeModal}
+                    disabled={purging}
+                  >
+                    Annuler
+                  </button>
+                  <button
+                    type="submit"
+                    className="bb-btn-danger"
+                    disabled={purging || !purgeCode.trim() || orders.length === 0}
+                  >
+                    {purging ? 'Suppression...' : 'Tout supprimer'}
+                  </button>
+                </div>
+              </form>
             </div>
           )}
         </main>
@@ -1065,933 +1228,180 @@ export default function App() {
 const CSS = `
 @import url('https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@500;700&family=Figtree:wght@400;500;600&display=swap');
 
-.bb-app {
-  --bg: #0e2621;
-  --panel: #153630;
-  --panel-2: #1c443c;
-  --line: rgba(241, 234, 219, 0.14);
-  --text: #f1eadb;
-  --muted: #9db3aa;
-  --accent: #d8a24a;
-  --accent-ink: #2a1d05;
-  --paper: #f1eadb;
-  --paper-ink: #1d2a25;
-  --danger-bg: #5a1f1a;
-  --danger-text: #ffd9d3;
-  --ok-bg: #1f5a3b;
-  --ok-text: #d9f6e4;
+.bb-app { --bg: #0e2621; --panel: #153630; --panel-2: #1c443c; --line: rgba(241, 234, 219, 0.14); --text: #f1eadb; --muted: #9db3aa; --accent: #d8a24a; --accent-ink: #2a1d05; --paper: #f1eadb; --paper-ink: #1d2a25; --danger-bg: #5a1f1a; --danger-text: #ffd9d3; --ok-bg: #1f5a3b; --ok-text: #d9f6e4;
+  min-height: 100vh; background: var(--bg); color: var(--text); font-family: 'Figtree', system-ui, -apple-system, 'Segoe UI', sans-serif; font-size: 16px; line-height: 1.45; padding: 0 16px 120px; box-sizing: border-box; }
+.bb-app.bb-admin { --bg: #edf0ee; --panel: #ffffff; --panel-2: #f4f6f5; --line: #d9dfdc; --text: #17231f; --muted: #5e6d67; --accent: #8a5a00; --accent-ink: #ffffff; --danger-bg: #fde4e0; --danger-text: #8a1f12; --ok-bg: #d8f3e3; --ok-text: #14683a; padding-bottom: 48px; }
+.bb-app *, .bb-app *::before, .bb-app *::after { box-sizing: border-box; }
+.bb-app h1, .bb-app h2 { font-family: 'Bricolage Grotesque', 'Figtree', system-ui, sans-serif; margin: 0; }
+.bb-app button { font-family: inherit; font-size: inherit; cursor: pointer; }
+.bb-app button:disabled { cursor: not-allowed; }
+.bb-app :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.bb-sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 
-  min-height: 100vh;
-  background: var(--bg);
-  color: var(--text);
-  font-family: 'Figtree', system-ui, -apple-system, 'Segoe UI', sans-serif;
-  font-size: 16px;
-  line-height: 1.45;
-  padding: 0 16px 120px;
-  box-sizing: border-box;
-}
+/* En-tête */
+.bb-header { position: sticky; top: 0; z-index: 20; display: flex; justify-content: space-between; align-items: center; gap: 12px; margin: 0 -16px 16px; padding: 14px 16px; background: var(--bg); border-bottom: 1px solid var(--line); }
+.bb-brand h1 { font-size: 22px; font-weight: 700; letter-spacing: -0.01em; }
+.bb-brand p { margin: 2px 0 0; color: var(--muted); font-size: 14px; }
+.bb-admin-actions { display: flex; gap: 8px; }
+.bb-qr-btn { min-height: 40px; padding: 0 16px; border: 1px solid var(--line); border-radius: 999px; background: var(--panel); color: var(--text); font-weight: 600; }
+.bb-qr-btn.is-danger { border-color: #f0b6ae; background: #fde4e0; color: #8a1f12; }
 
-.bb-app.bb-admin {
-  --bg: #edf0ee;
-  --panel: #ffffff;
-  --panel-2: #f4f6f5;
-  --line: #d9dfdc;
-  --text: #17231f;
-  --muted: #5e6d67;
-  --accent: #8a5a00;
-  --accent-ink: #ffffff;
-  --danger-bg: #fde4e0;
-  --danger-text: #8a1f12;
-  --ok-bg: #d8f3e3;
-  --ok-text: #14683a;
-  padding-bottom: 48px;
-}
+/* Alertes */
+.bb-alert { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 14px; padding: 12px 14px; border-radius: 10px; font-weight: 500; }
+.bb-alert button { border: 0; background: transparent; color: inherit; font-size: 22px; line-height: 1; padding: 0 4px; }
+.bb-alert-error { background: var(--danger-bg); color: var(--danger-text); }
+.bb-alert-ok { background: var(--ok-bg); color: var(--ok-text); }
+.bb-empty { color: var(--muted); padding: 18px 4px; margin: 0; }
+.bb-empty code { background: var(--panel); padding: 2px 6px; border-radius: 4px; }
 
-.bb-app *,
-.bb-app *::before,
-.bb-app *::after {
-  box-sizing: border-box;
-}
+/* Onglets de catégories */
+.bb-tabs { position: sticky; top: 71px; z-index: 10; display: flex; gap: 8px; margin: 0 -16px 12px; padding: 10px 16px; background: var(--bg); overflow-x: auto; }
+.bb-tabs button { flex: 0 0 auto; min-height: 42px; padding: 0 22px; border: 1px solid var(--line); border-radius: 999px; background: transparent; color: var(--muted); font-weight: 600; }
+.bb-tabs button.is-active { background: var(--text); color: var(--bg); border-color: var(--text); }
 
-.bb-app h1,
-.bb-app h2 {
-  font-family: 'Bricolage Grotesque', 'Figtree', system-ui, sans-serif;
-  margin: 0;
-}
+/* Articles du menu */
+.bb-items { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.bb-item { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 14px 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; }
+.bb-item.in-cart { border-color: var(--accent); }
+.bb-item-info { display: grid; gap: 2px; min-width: 0; }
+.bb-item-info strong { font-size: 17px; font-weight: 600; }
+.bb-item-cat { color: var(--muted); font-size: 13px; }
+.bb-item-price { color: var(--accent); font-weight: 600; }
+.bb-add { min-height: 44px; min-width: 76px; padding: 0 18px; border: 1px solid var(--accent); border-radius: 999px; background: transparent; color: var(--accent); font-weight: 600; }
+.bb-add:active { background: var(--accent); color: var(--accent-ink); }
+.bb-stepper { display: inline-flex; align-items: center; background: var(--accent); color: var(--accent-ink); border-radius: 999px; }
+.bb-stepper button { width: 44px; height: 44px; border: 0; background: transparent; color: inherit; font-size: 22px; font-weight: 600; border-radius: 999px; }
+.bb-stepper span { min-width: 22px; text-align: center; font-weight: 700; }
+.bb-stepper-sm button { width: 36px; height: 36px; font-size: 18px; }
 
-.bb-app button {
-  font-family: inherit;
-  font-size: inherit;
-  cursor: pointer;
-}
+/* Commandes du client en direct */
+.bb-my-orders { margin-top: 28px; padding-top: 20px; border-top: 1px solid var(--line); }
+.bb-my-orders-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 12px; }
+.bb-my-orders-head h2 { font-size: 20px; }
+.bb-my-orders-head span { color: var(--muted); font-size: 14px; }
+.bb-client-order-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
+.bb-client-order { display: grid; gap: 10px; padding: 14px 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; }
+.bb-client-order.is-modified { border-color: var(--accent); }
+.bb-client-order.is-cancelled { opacity: 0.72; border-color: rgba(255, 138, 122, 0.45); background: #1a2623; }
+.bb-client-order.is-cancelled .bb-client-lines, .bb-client-order.is-cancelled .bb-client-total strong { text-decoration: line-through; color: var(--muted); }
+.bb-client-order-top { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.bb-client-order-time { margin-left: 8px; color: var(--muted); font-size: 13px; }
+.bb-client-tag { padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; background: rgba(241, 234, 219, 0.12); color: var(--text); }
+.bb-client-tag.is-edited { background: rgba(216, 162, 74, 0.2); color: var(--accent); }
+.bb-client-tag.is-barred { background: rgba(214, 79, 64, 0.22); color: #ffb4aa; }
+.bb-client-lines { list-style: none; margin: 0; padding: 0; display: grid; gap: 5px; }
+.bb-client-lines li { display: flex; justify-content: space-between; gap: 12px; font-size: 15px; }
+.bb-prev-note { padding: 8px 10px; border-radius: 8px; background: rgba(216, 162, 74, 0.1); color: var(--muted); }
+.bb-client-total { display: flex; justify-content: space-between; align-items: baseline; padding-top: 8px; border-top: 1px solid var(--line); }
+.bb-client-total-vals { display: flex; align-items: baseline; gap: 8px; }
+.bb-old-total { color: var(--muted); font-size: 14px; }
+.bb-client-total strong { font-family: 'Bricolage Grotesque', 'Figtree', sans-serif; font-size: 18px; }
 
-.bb-app button:disabled {
-  cursor: not-allowed;
-}
+/* Barre panier collée en bas (mobile) */
+.bb-cartbar { position: fixed; left: 12px; right: 12px; z-index: 30; bottom: calc(12px + env(safe-area-inset-bottom, 0px)); display: flex; align-items: center; gap: 12px; min-height: 58px; padding: 0 18px 0 12px; border: 0; border-radius: 16px; background: var(--accent); color: var(--accent-ink); box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45); text-align: left; }
+.bb-cartbar-count { display: grid; place-items: center; min-width: 34px; height: 34px; padding: 0 8px; border-radius: 10px; background: var(--accent-ink); color: var(--accent); font-weight: 700; }
+.bb-cartbar-label { flex: 1; font-weight: 600; }
+.bb-cartbar strong { font-family: 'Bricolage Grotesque', 'Figtree', sans-serif; font-size: 17px; }
 
-.bb-app :focus-visible {
-  outline: 3px solid var(--accent);
-  outline-offset: 2px;
-}
+/* Ticket (tiroir sur mobile, panneau sur ordinateur) */
+.bb-backdrop { position: fixed; inset: 0; z-index: 40; border: 0; background: rgba(0, 0, 0, 0.55); }
+.bb-receipt { position: fixed; left: 0; right: 0; bottom: 0; z-index: 50; transform: translateY(110%); transition: transform 0.25s ease; max-height: 88vh; background: var(--paper); color: var(--paper-ink); border-radius: 18px 18px 0 0; padding-bottom: env(safe-area-inset-bottom, 0px); }
+.bb-receipt.is-open { transform: translateY(0); }
+.bb-receipt-body { max-height: 88vh; overflow-y: auto; padding: 18px 20px 24px; }
+.bb-receipt-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
+.bb-receipt-head h2 { font-size: 22px; }
+.bb-close { width: 40px; height: 40px; border: 0; border-radius: 50%; background: rgba(29, 42, 37, 0.1); color: var(--paper-ink); font-size: 24px; line-height: 1; }
+.bb-nickname-field { display: grid; gap: 6px; margin-bottom: 14px; font-weight: 600; }
+.bb-nickname-field input { width: 100%; min-height: 44px; padding: 0 12px; border: 1px solid #b9b3a3; border-radius: 10px; background: #fff; color: var(--paper-ink); font-size: 16px; font-weight: 500; }
+.bb-receipt-empty { margin: 8px 0 16px; color: #5a655f; }
+.bb-lines { list-style: none; margin: 0 0 6px; padding: 0; }
+.bb-lines li { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px 0; border-top: 1px dashed #aaa393; }
+.bb-line-name { display: grid; min-width: 0; }
+.bb-line-name small { color: #5a655f; }
+.bb-line-controls { display: flex; align-items: center; gap: 10px; }
+.bb-line-controls strong { min-width: 84px; text-align: right; }
+.bb-total { display: flex; justify-content: space-between; align-items: baseline; margin: 8px 0 16px; padding-top: 14px; border-top: 2px solid var(--paper-ink); }
+.bb-total span { font-weight: 600; }
+.bb-total strong { font-family: 'Bricolage Grotesque', 'Figtree', sans-serif; font-size: 26px; }
+.bb-primary { width: 100%; min-height: 52px; border: 0; border-radius: 14px; background: var(--paper-ink); color: var(--paper); font-weight: 700; font-size: 17px; }
+.bb-primary:disabled { opacity: 0.45; }
 
-.bb-sr-only {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  margin: -1px;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  white-space: nowrap;
-  border: 0;
-}
+/* Tableau de bord admin */
+.bb-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 20px; }
+.bb-stat { display: grid; gap: 4px; padding: 14px 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
+.bb-stat span { color: var(--muted); font-size: 14px; }
+.bb-stat strong { font-family: 'Bricolage Grotesque', 'Figtree', sans-serif; font-size: 22px; }
+.bb-stat-main { grid-column: 1 / -1; background: var(--text); border-color: var(--text); }
+.bb-stat-main span { color: #c5d0cb; }
+.bb-stat-main strong { color: #fff; font-size: 30px; }
+.bb-filterbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 12px; }
+.bb-filterbar h2 { font-size: 20px; }
+.bb-live-pill { padding: 4px 10px; border-radius: 999px; background: #d8f3e3; color: #14683a; font-size: 12px; font-weight: 700; }
+.bb-orders { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
+.bb-order { display: grid; gap: 12px; padding: 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
+.bb-order.is-cancelled { opacity: 0.65; background: #f6f7f6; }
+.bb-order.is-cancelled .bb-order-lines, .bb-order.is-cancelled .bb-order-total strong { text-decoration: line-through; color: var(--muted); }
+.bb-order-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.bb-order-name { display: block; font-family: 'Bricolage Grotesque', 'Figtree', sans-serif; font-size: 22px; font-weight: 700; }
+.bb-order-time { color: var(--muted); font-size: 14px; }
+.bb-order-tags { display: flex; gap: 6px; }
+.bb-tag-modified { padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; background: #fff1d6; color: #8a5a00; }
+.bb-tag-cancelled { padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; background: #fde4e0; color: #8a1f12; }
+.bb-order-lines { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.bb-order-lines li { display: flex; justify-content: space-between; gap: 12px; }
+.bb-order-lines li span:last-child { color: var(--muted); white-space: nowrap; }
+.bb-order-total { display: flex; justify-content: space-between; align-items: baseline; padding-top: 10px; border-top: 1px solid var(--line); font-weight: 600; }
+.bb-order-total strong { font-family: 'Bricolage Grotesque', 'Figtree', sans-serif; font-size: 20px; }
+.bb-admin-row { display: flex; gap: 8px; }
+.bb-btn-edit, .bb-btn-cancel, .bb-btn-save, .bb-btn-ghost, .bb-btn-danger { flex: 1; min-height: 40px; padding: 0 12px; border-radius: 8px; font-weight: 600; }
+.bb-btn-edit { border: 1px solid var(--line); background: var(--panel-2); color: var(--text); }
+.bb-btn-cancel { border: 1px solid #f0b6ae; background: #fde4e0; color: #8a1f12; }
+.bb-btn-save { border: 0; background: var(--text); color: #fff; }
+.bb-btn-ghost { border: 1px solid var(--line); background: transparent; color: var(--muted); }
+.bb-btn-danger { border: 0; background: #b3261e; color: #fff; }
+.bb-btn-danger:disabled, .bb-btn-save:disabled { opacity: 0.5; }
+.bb-btn-full { width: 100%; flex: none; }
 
-/* Header */
-.bb-header {
-  position: sticky;
-  top: 0;
-  z-index: 20;
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 12px;
-  margin: 0 -16px 16px;
-  padding: 14px 16px;
-  background: var(--bg);
-  border-bottom: 1px solid var(--line);
-}
-.bb-brand h1 {
-  font-size: 22px;
-  font-weight: 700;
-  letter-spacing: -0.01em;
-}
-.bb-brand p {
-  margin: 2px 0 0;
-  color: var(--muted);
-  font-size: 14px;
-}
+/* Éditeur de commande */
+.bb-editor { display: grid; gap: 12px; padding-top: 4px; }
+.bb-editor-lines { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.bb-editor-lines li { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); }
+.bb-editor-item-meta { display: grid; }
+.bb-editor-item-meta small { color: var(--muted); font-size: 12px; }
+.bb-editor-qty { display: inline-flex; align-items: center; gap: 6px; }
+.bb-editor-qty button { width: 32px; height: 32px; border: 1px solid var(--line); border-radius: 6px; background: #fff; color: var(--text); font-weight: 700; }
+.bb-editor-qty span { min-width: 20px; text-align: center; font-weight: 700; }
+.bb-add-select { display: grid; gap: 4px; font-size: 13px; font-weight: 600; }
+.bb-add-select select, .bb-code-input { min-height: 40px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: #fff; color: var(--text); font-size: 16px; }
 
-.bb-qr-btn {
-  min-height: 40px;
-  padding: 0 16px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: var(--panel);
-  color: var(--text);
-  font-weight: 600;
-}
+/* Fenêtres modales (QR, suppression) */
+.bb-modal-backdrop { position: fixed; inset: 0; z-index: 60; display: grid; place-items: center; padding: 16px; background: rgba(0, 0, 0, 0.55); }
+.bb-modal { width: 100%; max-width: 380px; max-height: 92vh; overflow-y: auto; padding: 20px; border-radius: 16px; background: var(--panel); color: var(--text); display: grid; gap: 14px; }
+.bb-modal-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.bb-modal-head h2 { font-size: 20px; }
+.bb-modal .bb-close { display: inline-block; flex: 0 0 auto; background: var(--panel-2); color: var(--text); }
+.bb-modal-copy { margin: 0; color: var(--muted); font-size: 14px; }
+.bb-qr-box { display: grid; place-items: center; padding: 12px; border-radius: 12px; background: #fff; }
+.bb-link-row { display: flex; gap: 8px; }
+.bb-link-row input { flex: 1; min-width: 0; min-height: 40px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); color: var(--text); }
+.bb-link-row .bb-btn-save { flex: 0 0 auto; }
 
-/* Alerts */
-.bb-alert {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: 12px;
-  margin-bottom: 14px;
-  padding: 12px 14px;
-  border-radius: 10px;
-  font-weight: 500;
-}
-.bb-alert button {
-  border: 0;
-  background: transparent;
-  color: inherit;
-  font-size: 22px;
-  line-height: 1;
-  padding: 0 4px;
-}
-.bb-alert-error {
-  background: var(--danger-bg);
-  color: var(--danger-text);
-}
-.bb-alert-ok {
-  background: var(--ok-bg);
-  color: var(--ok-text);
-}
-
-.bb-empty {
-  color: var(--muted);
-  padding: 18px 4px;
-  margin: 0;
-}
-.bb-empty code {
-  background: var(--panel);
-  padding: 2px 6px;
-  border-radius: 4px;
-}
-
-/* Category tabs */
-.bb-tabs {
-  position: sticky;
-  top: 71px;
-  z-index: 10;
-  display: flex;
-  gap: 8px;
-  margin: 0 -16px 12px;
-  padding: 10px 16px;
-  background: var(--bg);
-  overflow-x: auto;
-}
-.bb-tabs button {
-  flex: 0 0 auto;
-  min-height: 42px;
-  padding: 0 22px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: transparent;
-  color: var(--muted);
-  font-weight: 600;
-}
-.bb-tabs button.is-active {
-  background: var(--text);
-  color: var(--bg);
-  border-color: var(--text);
-}
-
-/* Menu items */
-.bb-items {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: grid;
-  gap: 10px;
-}
-.bb-item {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 12px;
-  padding: 14px 16px;
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: 14px;
-}
-.bb-item.in-cart {
-  border-color: var(--accent);
-}
-.bb-item-info {
-  display: grid;
-  gap: 2px;
-  min-width: 0;
-}
-.bb-item-info strong {
-  font-size: 17px;
-  font-weight: 600;
-}
-.bb-item-cat {
-  color: var(--muted);
-  font-size: 13px;
-}
-.bb-item-price {
-  color: var(--accent);
-  font-weight: 600;
-}
-
-.bb-add {
-  min-height: 44px;
-  min-width: 76px;
-  padding: 0 18px;
-  border: 1px solid var(--accent);
-  border-radius: 999px;
-  background: transparent;
-  color: var(--accent);
-  font-weight: 600;
-}
-.bb-add:active {
-  background: var(--accent);
-  color: var(--accent-ink);
-}
-
-.bb-stepper {
-  display: inline-flex;
-  align-items: center;
-  background: var(--accent);
-  color: var(--accent-ink);
-  border-radius: 999px;
-}
-.bb-stepper button {
-  width: 44px;
-  height: 44px;
-  border: 0;
-  background: transparent;
-  color: inherit;
-  font-size: 22px;
-  font-weight: 600;
-  border-radius: 999px;
-}
-.bb-stepper span {
-  min-width: 22px;
-  text-align: center;
-  font-weight: 700;
-}
-.bb-stepper-sm button {
-  width: 36px;
-  height: 36px;
-  font-size: 18px;
-}
-
-/* Customer live order history */
-.bb-my-orders {
-  margin-top: 28px;
-  padding-top: 20px;
-  border-top: 1px solid var(--line);
-}
-.bb-my-orders-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  gap: 12px;
-  margin-bottom: 12px;
-}
-.bb-my-orders-head h2 {
-  font-size: 20px;
-}
-.bb-my-orders-head span {
-  color: var(--muted);
-  font-size: 14px;
-}
-
-.bb-client-order-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: grid;
-  gap: 12px;
-}
-.bb-client-order {
-  display: grid;
-  gap: 10px;
-  padding: 14px 16px;
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: 14px;
-}
-.bb-client-order.is-modified {
-  border-color: var(--accent);
-}
-.bb-client-order.is-cancelled {
-  opacity: 0.72;
-  border-color: rgba(255, 138, 122, 0.45);
-  background: #1a2623;
-}
-.bb-client-order.is-cancelled .bb-client-lines,
-.bb-client-order.is-cancelled .bb-client-total strong {
-  text-decoration: line-through;
-  color: var(--muted);
-}
-
-.bb-client-order-top {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 10px;
-}
-.bb-client-order-time {
-  margin-left: 8px;
-  color: var(--muted);
-  font-size: 13px;
-}
-
-.bb-client-tag {
-  padding: 3px 10px;
-  border-radius: 999px;
-  font-size: 12px;
-  font-weight: 700;
-  background: rgba(241, 234, 219, 0.12);
-  color: var(--text);
-}
-.bb-client-tag.is-edited {
-  background: rgba(216, 162, 74, 0.2);
-  color: var(--accent);
-}
-.bb-client-tag.is-barred {
-  background: rgba(214, 79, 64, 0.22);
-  color: #ffb4aa;
-}
-
-.bb-client-lines {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: grid;
-  gap: 5px;
-}
-.bb-client-lines li {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-  font-size: 15px;
-}
-
-.bb-prev-note {
-  padding: 8px 10px;
-  border-radius: 8px;
-  background: rgba(216, 162, 74, 0.1);
-  color: var(--muted);
-}
-
-.bb-client-total {
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  padding-top: 8px;
-  border-top: 1px solid var(--line);
-}
-.bb-client-total-vals {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-}
-.bb-old-total {
-  color: var(--muted);
-  font-size: 14px;
-}
-.bb-client-total strong {
-  font-family: 'Bricolage Grotesque', 'Figtree', sans-serif;
-  font-size: 18px;
-}
-
-/* Sticky cart bar (mobile) */
-.bb-cartbar {
-  position: fixed;
-  left: 12px;
-  right: 12px;
-  z-index: 30;
-  bottom: calc(12px + env(safe-area-inset-bottom, 0px));
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-height: 58px;
-  padding: 0 18px 0 12px;
-  border: 0;
-  border-radius: 16px;
-  background: var(--accent);
-  color: var(--accent-ink);
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
-  text-align: left;
-}
-.bb-cartbar-count {
-  display: grid;
-  place-items: center;
-  min-width: 34px;
-  height: 34px;
-  padding: 0 8px;
-  border-radius: 10px;
-  background: var(--accent-ink);
-  color: var(--accent);
-  font-weight: 700;
-}
-.bb-cartbar-label {
-  flex: 1;
-  font-weight: 600;
-}
-.bb-cartbar strong {
-  font-family: 'Bricolage Grotesque', 'Figtree', sans-serif;
-  font-size: 17px;
-}
-
-/* Receipt drawer / panel */
-.bb-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 40;
-  border: 0;
-  background: rgba(0, 0, 0, 0.55);
-}
-.bb-receipt {
-  position: fixed;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  z-index: 50;
-  transform: translateY(110%);
-  transition: transform 0.25s ease;
-  max-height: 88vh;
-  background: var(--paper);
-  color: var(--paper-ink);
-  border-radius: 18px 18px 0 0;
-  padding-bottom: env(safe-area-inset-bottom, 0px);
-}
-.bb-receipt.is-open {
-  transform: translateY(0);
-}
-.bb-receipt-body {
-  max-height: 88vh;
-  overflow-y: auto;
-  padding: 18px 20px 24px;
-}
-
-.bb-receipt-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 12px;
-}
-.bb-receipt-head h2 {
-  font-size: 22px;
-}
-.bb-close {
-  width: 40px;
-  height: 40px;
-  border: 0;
-  border-radius: 50%;
-  background: rgba(29, 42, 37, 0.1);
-  color: var(--paper-ink);
-  font-size: 24px;
-  line-height: 1;
-}
-
-.bb-nickname-field {
-  display: grid;
-  gap: 6px;
-  margin-bottom: 14px;
-  font-weight: 600;
-}
-.bb-nickname-field input {
-  width: 100%;
-  min-height: 44px;
-  padding: 0 12px;
-  border: 1px solid #b9b3a3;
-  border-radius: 10px;
-  background: #fff;
-  color: var(--paper-ink);
-  font-size: 16px;
-  font-weight: 500;
-}
-
-.bb-receipt-empty {
-  margin: 8px 0 16px;
-  color: #5a655f;
-}
-
-.bb-lines {
-  list-style: none;
-  margin: 0 0 6px;
-  padding: 0;
-}
-.bb-lines li {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 12px;
-  padding: 12px 0;
-  border-top: 1px dashed #aaa393;
-}
-.bb-line-name {
-  display: grid;
-  min-width: 0;
-}
-.bb-line-name small {
-  color: #5a655f;
-}
-.bb-line-controls {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-.bb-line-controls strong {
-  min-width: 84px;
-  text-align: right;
-}
-
-.bb-total {
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  margin: 8px 0 16px;
-  padding-top: 14px;
-  border-top: 2px solid var(--paper-ink);
-}
-.bb-total span {
-  font-weight: 600;
-}
-.bb-total strong {
-  font-family: 'Bricolage Grotesque', 'Figtree', sans-serif;
-  font-size: 26px;
-}
-
-.bb-primary {
-  width: 100%;
-  min-height: 52px;
-  border: 0;
-  border-radius: 14px;
-  background: var(--paper-ink);
-  color: var(--paper);
-  font-weight: 700;
-  font-size: 17px;
-}
-.bb-primary:disabled {
-  opacity: 0.45;
-}
-
-/* Admin dashboard */
-.bb-stats {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px;
-  margin-bottom: 20px;
-}
-.bb-stat {
-  display: grid;
-  gap: 4px;
-  padding: 14px 16px;
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: 12px;
-}
-.bb-stat span {
-  color: var(--muted);
-  font-size: 14px;
-}
-.bb-stat strong {
-  font-family: 'Bricolage Grotesque', 'Figtree', sans-serif;
-  font-size: 22px;
-}
-.bb-stat-main {
-  grid-column: 1 / -1;
-  background: var(--text);
-  border-color: var(--text);
-}
-.bb-stat-main span {
-  color: #c5d0cb;
-}
-.bb-stat-main strong {
-  color: #fff;
-  font-size: 30px;
-}
-
-.bb-filterbar {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 12px;
-  margin-bottom: 12px;
-}
-.bb-filterbar h2 {
-  font-size: 20px;
-}
-.bb-live-pill {
-  padding: 4px 10px;
-  border-radius: 999px;
-  background: #d8f3e3;
-  color: #14683a;
-  font-size: 12px;
-  font-weight: 700;
-}
-
-.bb-orders {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: grid;
-  gap: 12px;
-}
-.bb-order {
-  display: grid;
-  gap: 12px;
-  padding: 16px;
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: 12px;
-}
-.bb-order.is-cancelled {
-  opacity: 0.65;
-  background: #f6f7f6;
-}
-.bb-order.is-cancelled .bb-order-lines,
-.bb-order.is-cancelled .bb-order-total strong {
-  text-decoration: line-through;
-  color: var(--muted);
-}
-
-.bb-order-top {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: 12px;
-}
-.bb-order-name {
-  display: block;
-  font-family: 'Bricolage Grotesque', 'Figtree', sans-serif;
-  font-size: 22px;
-  font-weight: 700;
-}
-.bb-order-time {
-  color: var(--muted);
-  font-size: 14px;
-}
-.bb-order-tags {
-  display: flex;
-  gap: 6px;
-}
-.bb-tag-modified {
-  padding: 3px 10px;
-  border-radius: 999px;
-  font-size: 12px;
-  font-weight: 700;
-  background: #fff1d6;
-  color: #8a5a00;
-}
-.bb-tag-cancelled {
-  padding: 3px 10px;
-  border-radius: 999px;
-  font-size: 12px;
-  font-weight: 700;
-  background: #fde4e0;
-  color: #8a1f12;
-}
-
-.bb-order-lines {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: grid;
-  gap: 6px;
-}
-.bb-order-lines li {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-}
-.bb-order-lines li span:last-child {
-  color: var(--muted);
-  white-space: nowrap;
-}
-
-.bb-order-total {
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  padding-top: 10px;
-  border-top: 1px solid var(--line);
-  font-weight: 600;
-}
-.bb-order-total strong {
-  font-family: 'Bricolage Grotesque', 'Figtree', sans-serif;
-  font-size: 20px;
-}
-
-.bb-admin-row {
-  display: flex;
-  gap: 8px;
-}
-.bb-btn-edit,
-.bb-btn-cancel,
-.bb-btn-save,
-.bb-btn-ghost {
-  flex: 1;
-  min-height: 40px;
-  padding: 0 12px;
-  border-radius: 8px;
-  font-weight: 600;
-}
-.bb-btn-edit {
-  border: 1px solid var(--line);
-  background: var(--panel-2);
-  color: var(--text);
-}
-.bb-btn-cancel {
-  border: 1px solid #f0b6ae;
-  background: #fde4e0;
-  color: #8a1f12;
-}
-.bb-btn-save {
-  border: 0;
-  background: var(--text);
-  color: #fff;
-}
-.bb-btn-ghost {
-  border: 1px solid var(--line);
-  background: transparent;
-  color: var(--muted);
-}
-
-/* Inline order editor */
-.bb-editor {
-  display: grid;
-  gap: 12px;
-  padding-top: 4px;
-}
-.bb-editor-lines {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: grid;
-  gap: 8px;
-}
-.bb-editor-lines li {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 10px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--panel-2);
-}
-.bb-editor-item-meta {
-  display: grid;
-}
-.bb-editor-item-meta small {
-  color: var(--muted);
-  font-size: 12px;
-}
-.bb-editor-qty {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-.bb-editor-qty button {
-  width: 32px;
-  height: 32px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: #fff;
-  color: var(--text);
-  font-weight: 700;
-}
-.bb-editor-qty span {
-  min-width: 20px;
-  text-align: center;
-  font-weight: 700;
-}
-
-.bb-add-select {
-  display: grid;
-  gap: 4px;
-  font-size: 13px;
-  font-weight: 600;
-}
-.bb-add-select select {
-  min-height: 38px;
-  padding: 0 10px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: #fff;
-  color: var(--text);
-}
-
-/* QR modal */
-.bb-modal-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 60;
-  display: grid;
-  place-items: center;
-  padding: 16px;
-  background: rgba(0, 0, 0, 0.55);
-}
-.bb-modal {
-  width: 100%;
-  max-width: 380px;
-  padding: 20px;
-  border-radius: 16px;
-  background: var(--panel);
-  color: var(--text);
-  display: grid;
-  gap: 14px;
-}
-.bb-modal-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-}
-.bb-modal-copy {
-  margin: 0;
-  color: var(--muted);
-  font-size: 14px;
-}
-.bb-qr-box {
-  display: grid;
-  place-items: center;
-  padding: 12px;
-  border-radius: 12px;
-  background: #fff;
-}
-.bb-link-row {
-  display: flex;
-  gap: 8px;
-}
-.bb-link-row input {
-  flex: 1;
-  min-width: 0;
-  min-height: 40px;
-  padding: 0 10px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--panel-2);
-  color: var(--text);
-}
-
-/* Tablet and desktop */
+/* Tablette et ordinateur */
 @media (min-width: 900px) {
-  .bb-app {
-    padding: 0 32px 48px;
-  }
-  .bb-header {
-    margin: 0 -32px 24px;
-    padding: 16px 32px;
-  }
-  .bb-app.bb-customer {
-    max-width: none;
-  }
-
-  .bb-customer-layout {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) 380px;
-    gap: 32px;
-    align-items: start;
-    max-width: 1080px;
-    margin: 0 auto;
-  }
-  .bb-tabs {
-    top: 79px;
-    margin: 0 0 12px;
-    padding: 10px 0;
-  }
-
-  .bb-receipt {
-    position: sticky;
-    top: 100px;
-    left: auto;
-    right: auto;
-    bottom: auto;
-    z-index: 1;
-    transform: none;
-    max-height: none;
-    border-radius: 4px;
-    padding-bottom: 0;
-  }
-  .bb-receipt-body {
-    max-height: calc(100vh - 140px);
-  }
-  .bb-close {
-    display: none;
-  }
-  .bb-cartbar,
-  .bb-backdrop {
-    display: none;
-  }
-
-  .bb-dashboard {
-    max-width: 1180px;
-    margin: 0 auto;
-  }
-  .bb-stats {
-    grid-template-columns: 2fr 1fr 1fr;
-  }
-  .bb-stat-main {
-    grid-column: auto;
-  }
-  .bb-orders {
-    grid-template-columns: repeat(auto-fill, minmax(330px, 1fr));
-    align-items: start;
-  }
+  .bb-app { padding: 0 32px 48px; }
+  .bb-header { margin: 0 -32px 24px; padding: 16px 32px; }
+  .bb-app.bb-customer { max-width: none; }
+  .bb-customer-layout { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 32px; align-items: start; max-width: 1080px; margin: 0 auto; }
+  .bb-tabs { top: 79px; margin: 0 0 12px; padding: 10px 0; }
+  .bb-receipt { position: sticky; top: 100px; left: auto; right: auto; bottom: auto; z-index: 1; transform: none; max-height: none; border-radius: 4px; padding-bottom: 0; }
+  .bb-receipt-body { max-height: calc(100vh - 140px); }
+  .bb-receipt .bb-close { display: none; }
+  .bb-cartbar, .bb-backdrop { display: none; }
+  .bb-dashboard { max-width: 1180px; margin: 0 auto; }
+  .bb-stats { grid-template-columns: 2fr 1fr 1fr; }
+  .bb-stat-main { grid-column: auto; }
+  .bb-orders { grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); align-items: start; }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .bb-receipt {
-    transition: none;
-  }
-}
-`
+@media (prefers-reduced-motion: reduce) { .bb-receipt { transition: none; } }
+`;
