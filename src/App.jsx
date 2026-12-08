@@ -1990,4 +1990,4 @@ const CSS = `
     transition: none;
   }
 }
-`;
+`
