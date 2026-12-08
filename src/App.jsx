@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { supabase } from './supabaseClient';
+import PlatformQrCode from './components/PlatformQrCode';
 
 const CATEGORY_TABS = ['All', 'Drink', 'Food'];
 const NICKNAME_STORAGE_KEY = 'bar_bigshan_nickname_v1';
@@ -623,9 +624,12 @@ export default function App() {
               </div>
 
               {!nickname.trim() ? (
-                <p className="bb-empty">
-                  Enter your nickname in your receipt to view and track your orders here.
-                </p>
+                <>
+                  <p className="bb-empty">
+                    Enter your nickname in your receipt to view and track your orders here.
+                  </p>
+                  <PlatformQrCode />
+                </>
               ) : myOrders.length === 0 ? (
                 <p className="bb-empty">
                   No orders yet under <strong>{nickname.trim()}</strong>.
