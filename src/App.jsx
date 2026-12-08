@@ -18,7 +18,7 @@ function formatTime(value) {
 function getIsAdminPath() {
   if (typeof window === 'undefined') return false;
   const path = window.location.pathname.replace(/\/+$/, '') || '/';
-  return path === '/admin';
+  return path === '/admin' || path.endsWith('/admin');
 }
 
 function normalizeNickname(name) {
