@@ -46,6 +46,154 @@ function isOrderCancelled(order) {
   return Boolean(order.is_cancelled) || order.status === 'cancelled';
 }
 
+const ADMIN_CODE_KEY = 'bar_bigshan_admin_code_v1';
+
+function sortMenu(list) {
+  return [...list].sort(
+    (a, b) =>
+      String(a.category || '').localeCompare(String(b.category || ''), 'fr') ||
+      String(a.name || '').localeCompare(String(b.name || ''), 'fr')
+  );
+}
+
+function categoryOptions(current) {
+  const known = ['Drink', 'Food'];
+  return (
+    <>
+      <option value="Drink">Boisson</option>
+      <option value="Food">Plat</option>
+      {current && !known.includes(current) && <option value={current}>{current}</option>}
+    </>
+  );
+}
+
+// Ligne de gestion d'un article du menu (admin)
+function MenuAdminRow({ item, busy, onSave, onToggle, onDelete }) {
+  const [editing, setEditing] = useState(false);
+  const [name, setName] = useState(item.name || '');
+  const [category, setCategory] = useState(item.category || 'Drink');
+  const [price, setPrice] = useState(String(item.price ?? ''));
+  const [confirming, setConfirming] = useState(false);
+  const [formError, setFormError] = useState('');
+  const available = item.available !== false;
+
+  function startEdit() {
+    setName(item.name || '');
+    setCategory(item.category || 'Drink');
+    setPrice(String(item.price ?? ''));
+    setFormError('');
+    setConfirming(false);
+    setEditing(true);
+  }
+
+  async function save(e) {
+    e.preventDefault();
+    const cleanName = name.trim();
+    const cleanPrice = Math.round(Number(price));
+    if (!cleanName) {
+      setFormError('Le nom est obligatoire.');
+      return;
+    }
+    if (price === '' || !Number.isFinite(cleanPrice) || cleanPrice < 0) {
+      setFormError('Entrez un prix valide (0 ou plus).');
+      return;
+    }
+    const ok = await onSave({
+      id: item.id,
+      name: cleanName,
+      category,
+      price: cleanPrice,
+      available,
+    });
+    if (ok) setEditing(false);
+  }
+
+  if (editing) {
+    return (
+      <li className="bb-mrow">
+        <form className="bb-mrow-form" onSubmit={save}>
+          <label className="bb-add-select">
+            <span>Nom</span>
+            <input className="bb-code-input" type="text" value={name} onChange={(e) => setName(e.target.value)} />
+          </label>
+          <div className="bb-form-grid">
+            <label className="bb-add-select">
+              <span>Type</span>
+              <select className="bb-code-input" value={category} onChange={(e) => setCategory(e.target.value)}>
+                {categoryOptions(category)}
+              </select>
+            </label>
+            <label className="bb-add-select">
+              <span>Prix (FCFA)</span>
+              <input
+                className="bb-code-input"
+                type="number"
+                inputMode="numeric"
+                min="0"
+                step="1"
+                value={price}
+                onChange={(e) => setPrice(e.target.value)}
+              />
+            </label>
+          </div>
+          {formError && <p className="bb-form-error" role="alert">{formError}</p>}
+          <div className="bb-admin-row">
+            <button type="submit" className="bb-btn-save" disabled={busy}>
+              {busy ? 'Enregistrement...' : 'Enregistrer'}
+            </button>
+            <button type="button" className="bb-btn-ghost" disabled={busy} onClick={() => setEditing(false)}>
+              Annuler
+            </button>
+          </div>
+        </form>
+      </li>
+    );
+  }
+
+  return (
+    <li className={`bb-mrow ${available ? '' : 'is-off'}`}>
+      <div className="bb-mrow-info">
+        <strong>{item.name}</strong>
+        <span className="bb-mrow-meta">
+          {categoryLabel(item.category)} · {formatCurrency(item.price)}
+          {!available && ' · Masqué pour les clients'}
+        </span>
+      </div>
+      <div className="bb-mrow-actions">
+        <button type="button" className="bb-btn-edit" disabled={busy} onClick={startEdit}>
+          Modifier
+        </button>
+        <button type="button" className="bb-btn-ghost" disabled={busy} onClick={() => onToggle(item)}>
+          {available ? 'Masquer' : 'Afficher'}
+        </button>
+        {confirming ? (
+          <>
+            <span className="bb-confirm-text">Supprimer ?</span>
+            <button
+              type="button"
+              className="bb-btn-danger"
+              disabled={busy}
+              onClick={async () => {
+                await onDelete(item);
+                setConfirming(false);
+              }}
+            >
+              Oui
+            </button>
+            <button type="button" className="bb-btn-ghost" onClick={() => setConfirming(false)}>
+              Non
+            </button>
+          </>
+        ) : (
+          <button type="button" className="bb-btn-cancel" disabled={busy} onClick={() => setConfirming(true)}>
+            Supprimer
+          </button>
+        )}
+      </div>
+    </li>
+  );
+}
+
 export default function App() {
   const [isAdmin, setIsAdmin] = useState(() => getIsAdminPath());
   const [nickname, setNickname] = useState(() => {
@@ -56,7 +204,11 @@ export default function App() {
     }
   });
 
-  const [menuItems, setMenuItems] = useState([]);
+  const [menuAll, setMenuAll] = useState([]); // tous les articles (admin)
+  const menuItems = useMemo(
+    () => menuAll.filter((m) => m.available !== false), // seulement les articles visibles par les clients
+    [menuAll]
+  );
   const [cart, setCart] = useState({}); // { [itemId]: { item, qty } }
   const [submitting, setSubmitting] = useState(false);
   const [orderNotice, setOrderNotice] = useState('');
@@ -77,6 +229,21 @@ export default function App() {
 
   // Éditeur de commande (admin) : { [orderId]: { items: Array, saving: boolean } }
   const [editingOrders, setEditingOrders] = useState({});
+
+  // Gestion du menu (admin)
+  const [adminTab, setAdminTab] = useState('orders'); // 'orders' | 'menu'
+  const [adminCode, setAdminCode] = useState(() => {
+    try {
+      return sessionStorage.getItem(ADMIN_CODE_KEY) || '';
+    } catch {
+      return '';
+    }
+  });
+  const [codeInput, setCodeInput] = useState('');
+  const [unlocking, setUnlocking] = useState(false);
+  const [newItem, setNewItem] = useState({ name: '', category: 'Drink', price: '' });
+  const [menuFormError, setMenuFormError] = useState('');
+  const [menuBusyId, setMenuBusyId] = useState(null);
 
   const customerOrderUrl = useMemo(() => {
     if (typeof window === 'undefined') return '/';
@@ -123,18 +290,52 @@ export default function App() {
       const { data, error } = await supabase
         .from('menu_items')
         .select('*')
-        .eq('available', true)
         .order('category', { ascending: true })
         .order('name', { ascending: true });
 
       if (error) {
         setErrorMsg(`Erreur du menu : ${error.message}`);
       } else {
-        setMenuItems(data || []);
+        setMenuAll(data || []);
       }
       setLoadingMenu(false);
     }
     loadMenu();
+  }, []);
+
+  // Menu en direct : les changements de l'admin apparaissent chez les clients sans recharger
+  useEffect(() => {
+    const channel = supabase
+      .channel('menu-live-sync')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'menu_items' },
+        (payload) => {
+          if (payload.eventType === 'INSERT') {
+            setMenuAll((prev) =>
+              prev.some((m) => String(m.id) === String(payload.new.id))
+                ? prev
+                : sortMenu([...prev, payload.new])
+            );
+          } else if (payload.eventType === 'UPDATE') {
+            setMenuAll((prev) => {
+              const exists = prev.some((m) => String(m.id) === String(payload.new.id));
+              return sortMenu(
+                exists
+                  ? prev.map((m) => (String(m.id) === String(payload.new.id) ? payload.new : m))
+                  : [...prev, payload.new]
+              );
+            });
+          } else if (payload.eventType === 'DELETE') {
+            setMenuAll((prev) => prev.filter((m) => String(m.id) !== String(payload.old.id)));
+          }
+        }
+      )
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
   }, []);
 
   // Charge les commandes + abonnement Supabase Realtime
@@ -180,6 +381,28 @@ export default function App() {
       supabase.removeChannel(channel);
     };
   }, []);
+
+  // Si l'admin change un prix ou retire un article, le ticket du client se met à jour
+  useEffect(() => {
+    if (loadingMenu) return;
+    let changed = false;
+    const next = {};
+    Object.values(cart).forEach(({ item, qty }) => {
+      const fresh = menuAll.find((m) => String(m.id) === String(item.id));
+      if (!fresh || fresh.available === false) {
+        changed = true;
+        return;
+      }
+      if (Number(fresh.price) !== Number(item.price) || fresh.name !== item.name) {
+        changed = true;
+      }
+      next[item.id] = { item: fresh, qty };
+    });
+    if (changed) {
+      setCart(next);
+      setOrderNotice('Le menu a changé : votre ticket a été mis à jour.');
+    }
+  }, [menuAll, cart, loadingMenu]);
 
   const cartList = useMemo(() => Object.values(cart), [cart]);
 
@@ -548,6 +771,140 @@ export default function App() {
     );
   }
 
+  /* ----- Gestion du menu (admin) ----- */
+
+  function lockAdmin() {
+    setAdminCode('');
+    try {
+      sessionStorage.removeItem(ADMIN_CODE_KEY);
+    } catch {
+      // ignore
+    }
+  }
+
+  function describeAdminError(error, fallback) {
+    const msg = String(error?.message || '');
+    if (/code incorrect/i.test(msg)) {
+      lockAdmin();
+      return 'Code administrateur incorrect. Entrez-le à nouveau.';
+    }
+    if (/could not find the function|schema cache/i.test(msg)) {
+      return 'La fonction SQL du menu est absente dans Supabase. Exécutez le SQL fourni.';
+    }
+    return `${fallback} : ${msg}`;
+  }
+
+  async function unlockAdmin(e) {
+    e.preventDefault();
+    const code = codeInput.trim();
+    if (!code) return;
+    setUnlocking(true);
+    setErrorMsg('');
+    const { data, error } = await supabase.rpc('check_admin_code', { p_code: code });
+    setUnlocking(false);
+
+    if (error) {
+      setErrorMsg(describeAdminError(error, 'Impossible de vérifier le code'));
+      return;
+    }
+    if (data !== true) {
+      setErrorMsg('Code administrateur incorrect.');
+      return;
+    }
+    setAdminCode(code);
+    setCodeInput('');
+    try {
+      sessionStorage.setItem(ADMIN_CODE_KEY, code);
+    } catch {
+      // ignore
+    }
+  }
+
+  // Ajoute (id = null) ou modifie un article
+  async function saveMenuItem({ id, name, category, price, available }) {
+    setMenuBusyId(id ?? 'new');
+    setErrorMsg('');
+    const { data, error } = await supabase.rpc('admin_save_menu_item', {
+      p_code: adminCode,
+      p_id: id == null ? null : String(id),
+      p_name: name,
+      p_category: category,
+      p_price: price,
+      p_available: available,
+    });
+    setMenuBusyId(null);
+
+    if (error) {
+      setErrorMsg(describeAdminError(error, 'Impossible d’enregistrer l’article'));
+      return false;
+    }
+    if (data) {
+      setMenuAll((prev) => {
+        const exists = prev.some((m) => String(m.id) === String(data.id));
+        return sortMenu(
+          exists
+            ? prev.map((m) => (String(m.id) === String(data.id) ? data : m))
+            : [...prev, data]
+        );
+      });
+    }
+    if (id != null) setOrderNotice(`« ${name} » a été mis à jour.`);
+    return true;
+  }
+
+  async function handleAddMenuItem(e) {
+    e.preventDefault();
+    const name = newItem.name.trim();
+    const price = Math.round(Number(newItem.price));
+    if (!name) {
+      setMenuFormError('Entrez le nom de l’article.');
+      return;
+    }
+    if (newItem.price === '' || !Number.isFinite(price) || price < 0) {
+      setMenuFormError('Entrez un prix valide (0 ou plus).');
+      return;
+    }
+    setMenuFormError('');
+    const ok = await saveMenuItem({
+      id: null,
+      name,
+      category: newItem.category,
+      price,
+      available: true,
+    });
+    if (ok) {
+      setNewItem((prev) => ({ ...prev, name: '', price: '' }));
+      setOrderNotice(`« ${name} » a été ajouté au menu. Les clients le voient tout de suite.`);
+    }
+  }
+
+  function toggleMenuItem(item) {
+    return saveMenuItem({
+      id: item.id,
+      name: item.name,
+      category: item.category,
+      price: Number(item.price),
+      available: item.available === false,
+    });
+  }
+
+  async function deleteMenuItem(item) {
+    setMenuBusyId(item.id);
+    setErrorMsg('');
+    const { error } = await supabase.rpc('admin_delete_menu_item', {
+      p_code: adminCode,
+      p_id: String(item.id),
+    });
+    setMenuBusyId(null);
+
+    if (error) {
+      setErrorMsg(describeAdminError(error, 'Impossible de supprimer l’article'));
+      return;
+    }
+    setMenuAll((prev) => prev.filter((m) => String(m.id) !== String(item.id)));
+    setOrderNotice(`« ${item.name} » a été supprimé du menu. Les anciennes commandes ne changent pas.`);
+  }
+
   async function copyCustomerLink() {
     try {
       await navigator.clipboard.writeText(customerOrderUrl);
@@ -907,6 +1264,130 @@ export default function App() {
         </main>
       ) : (
         <main className="bb-dashboard">
+          <div className="bb-admin-tabs" role="tablist" aria-label="Sections de l’admin">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={adminTab === 'orders'}
+              className={adminTab === 'orders' ? 'is-active' : ''}
+              onClick={() => setAdminTab('orders')}
+            >
+              Commandes
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={adminTab === 'menu'}
+              className={adminTab === 'menu' ? 'is-active' : ''}
+              onClick={() => setAdminTab('menu')}
+            >
+              Menu
+            </button>
+          </div>
+
+          {adminTab === 'menu' ? (
+            <section className="bb-menu-admin" aria-label="Gestion du menu">
+              {!adminCode ? (
+                <form className="bb-unlock" onSubmit={unlockAdmin}>
+                  <h2>Gérer le menu</h2>
+                  <p className="bb-modal-copy">
+                    Entrez le code administrateur pour ajouter des articles ou changer les prix.
+                  </p>
+                  <label className="bb-add-select">
+                    <span>Code administrateur</span>
+                    <input
+                      className="bb-code-input"
+                      type="password"
+                      value={codeInput}
+                      onChange={(e) => setCodeInput(e.target.value)}
+                      autoComplete="off"
+                    />
+                  </label>
+                  <button
+                    type="submit"
+                    className="bb-btn-save bb-btn-full"
+                    disabled={unlocking || !codeInput.trim()}
+                  >
+                    {unlocking ? 'Vérification...' : 'Déverrouiller'}
+                  </button>
+                </form>
+              ) : (
+                <>
+                  <form className="bb-menu-form" onSubmit={handleAddMenuItem}>
+                    <h2>Ajouter un article</h2>
+                    <label className="bb-add-select">
+                      <span>Nom</span>
+                      <input
+                        className="bb-code-input"
+                        type="text"
+                        placeholder="ex. Mojito, Brochettes, Bière 65cl"
+                        value={newItem.name}
+                        onChange={(e) => setNewItem((prev) => ({ ...prev, name: e.target.value }))}
+                      />
+                    </label>
+                    <div className="bb-form-grid">
+                      <label className="bb-add-select">
+                        <span>Type</span>
+                        <select
+                          className="bb-code-input"
+                          value={newItem.category}
+                          onChange={(e) => setNewItem((prev) => ({ ...prev, category: e.target.value }))}
+                        >
+                          {categoryOptions(newItem.category)}
+                        </select>
+                      </label>
+                      <label className="bb-add-select">
+                        <span>Prix (FCFA)</span>
+                        <input
+                          className="bb-code-input"
+                          type="number"
+                          inputMode="numeric"
+                          min="0"
+                          step="1"
+                          placeholder="ex. 1500"
+                          value={newItem.price}
+                          onChange={(e) => setNewItem((prev) => ({ ...prev, price: e.target.value }))}
+                        />
+                      </label>
+                    </div>
+                    {menuFormError && (
+                      <p className="bb-form-error" role="alert">
+                        {menuFormError}
+                      </p>
+                    )}
+                    <button type="submit" className="bb-btn-save bb-btn-full" disabled={menuBusyId === 'new'}>
+                      {menuBusyId === 'new' ? 'Ajout...' : 'Ajouter au menu'}
+                    </button>
+                  </form>
+
+                  <div className="bb-filterbar">
+                    <h2>Articles du menu ({menuAll.length})</h2>
+                    <button type="button" className="bb-btn-ghost bb-btn-auto" onClick={lockAdmin}>
+                      Verrouiller
+                    </button>
+                  </div>
+
+                  {menuAll.length === 0 ? (
+                    <p className="bb-empty">Aucun article pour le moment. Ajoutez le premier ci-dessus.</p>
+                  ) : (
+                    <ul className="bb-mlist">
+                      {menuAll.map((item) => (
+                        <MenuAdminRow
+                          key={item.id}
+                          item={item}
+                          busy={menuBusyId === item.id}
+                          onSave={saveMenuItem}
+                          onToggle={toggleMenuItem}
+                          onDelete={deleteMenuItem}
+                        />
+                      ))}
+                    </ul>
+                  )}
+                </>
+              )}
+            </section>
+          ) : (
+            <>
           <section className="bb-stats" aria-label="Résumé des commandes">
             <div className="bb-stat bb-stat-main">
               <span>Total actif</span>
@@ -1095,6 +1576,9 @@ export default function App() {
                 );
               })}
             </ul>
+          )}
+
+            </>
           )}
 
           {qrModalOpen && (
@@ -1385,6 +1869,27 @@ const CSS = `
 .bb-link-row { display: flex; gap: 8px; }
 .bb-link-row input { flex: 1; min-width: 0; min-height: 40px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); color: var(--text); }
 .bb-link-row .bb-btn-save { flex: 0 0 auto; }
+
+/* Gestion du menu (admin) */
+.bb-admin-tabs { display: flex; gap: 8px; margin-bottom: 18px; }
+.bb-admin-tabs button { min-height: 42px; padding: 0 22px; border: 1px solid var(--line); border-radius: 999px; background: var(--panel); color: var(--muted); font-weight: 600; }
+.bb-admin-tabs button.is-active { background: var(--text); border-color: var(--text); color: #fff; }
+.bb-menu-admin { display: grid; gap: 18px; }
+.bb-unlock, .bb-menu-form { display: grid; gap: 12px; max-width: 520px; padding: 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
+.bb-unlock h2, .bb-menu-form h2 { font-size: 20px; }
+.bb-form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.bb-form-error { margin: 0; color: #a3261a; font-weight: 600; }
+.bb-btn-auto { flex: none; }
+.bb-mlist { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; max-width: 720px; }
+.bb-mrow { display: grid; gap: 10px; padding: 14px 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
+.bb-mrow.is-off { opacity: 0.7; background: #f6f7f6; }
+.bb-mrow-info { display: grid; gap: 2px; }
+.bb-mrow-info strong { font-size: 17px; }
+.bb-mrow-meta { color: var(--muted); font-size: 14px; }
+.bb-mrow-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.bb-mrow-actions button { flex: none; padding: 0 14px; }
+.bb-mrow-form { display: grid; gap: 10px; }
+.bb-confirm-text { font-weight: 600; font-size: 14px; }
 
 /* Tablette et ordinateur */
 @media (min-width: 900px) {
